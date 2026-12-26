@@ -36,19 +36,30 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses & install required platform
-        env:
-          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+      - name: Configure preinstalled Android SDK & install required platform
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          # Install build-tools & highest available platform matching compileSdk
-          sdkmanager "platform-tools" "build-tools;36.0.0" || true
-          COMPILE_SDK=$(grep -oE 'release\([0-9]+\)' app/build.gradle.kts | grep -oE '[0-9]+' | head -n 1 || echo "36")
-          echo "Detected compileSdk=${COMPILE_SDK}"
-          sdkmanager "platforms;android-${COMPILE_SDK}" || sdkmanager "platforms;android-36" || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "sdk.dir=${SDK_ROOT}" > local.properties
+
+          SDKMANAGER=""
+          if command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          else
+            SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+
+          if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
+            echo "Using sdkmanager: ${SDKMANAGER}"
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            COMPILE_SDK=$(grep -oE 'release\([0-9]+\)' app/build.gradle.kts | grep -oE '[0-9]+' | head -n 1 || echo "36")
+            echo "Detected compileSdk=${COMPILE_SDK}"
+            "$SDKMANAGER" "platform-tools" "build-tools;36.0.0" || true
+            "$SDKMANAGER" "platforms;android-${COMPILE_SDK}" || "$SDKMANAGER" "platforms;android-36" || true
+          else
+            echo "Warning: sdkmanager not found; continuing with preinstalled SDK packages in ${SDK_ROOT}"
+          fi
 
       - name: Decode debug keystore for CI signing
         run: |
