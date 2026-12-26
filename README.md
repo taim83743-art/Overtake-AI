@@ -1,11 +1,73 @@
-<div align="center">
+# Overtake AI
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+**Overtake AI** is an on-device Android AI agent powered by locally downloaded **Qwen2.5 GGUF** models via `llama.cpp`, real Android **Accessibility APIs**, a movable **floating assistant overlay**, **voice input/output**, explicit **safety confirmation gates**, and official Google **Material 3 Expressive** UI components.
 
-  <h1>Built with AI Studio</h2>
+---
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Core Architecture
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+- **Local Qwen Inference (`LlamaCppEngine`)**: Runs downloaded `.gguf` model files locally using `io.github.ljcamargo:llamacpp-kotlin:0.5.3` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`). Requires **no API key** and works offline once a model is downloaded.
+- **Model Manager (`ModelDownloadManager`)**: Resumable HTTP Range downloader targeting official Hugging Face `Qwen/` repositories with pause, resume, cancel, GGUF magic header check, streaming SHA-256 verification, hardware RAM/storage compatibility checks, and manual `.gguf` file import via SAF.
+- **Screen Understanding (`OvertakeAccessibilityService`)**: Real `AccessibilityService` exposing visible interactive UI elements (`CLICK`, `SET_TEXT`, `SCROLL`, `TOGGLE`), masking password fields (`isPassword`), and gracefully handling `FLAG_SECURE`/inaccessible screens.
+- **7-Stage Task Automation Engine (`TaskAutomationEngine`)**:
+  `1. OBSERVE → 2. UNDERSTAND → 3. PLAN → (Safety Confirmation) → 4. EXECUTE → 5. VERIFY → 6. REPEAT → 7. REPORT`
+  Immediate cancellation via the prominent **X** button halts token generation and cancels any pending step.
+- **Safety Guard (`SafetyGuard`)**: Always requires explicit approval before sending messages/posts, making payments/purchases, deleting files/data, installing apps, or changing important device settings.
+- **Floating Assistant Overlay (`FloatingOverlayService`)**: Foreground service using `TYPE_APPLICATION_OVERLAY` rendering a movable Compose bubble and expandable M3 Expressive assistant panel.
+- **Voice Support (`VoiceController`)**: Uses Android `SpeechRecognizer` and `TextToSpeech` with clear recording status and stop controls.
+- **Material 3 Expressive UI**: Uses official `MaterialExpressiveTheme`, `MotionScheme.expressive()`, `MaterialShapes`, `LinearWavyProgressIndicator`, `LoadingIndicator`, `ContainedLoadingIndicator`, `HorizontalFloatingToolbar`, `SplitButtonLayout`, and `ToggleButton` button groups.
 
-</div>
+---
+
+## Supported Qwen2.5 GGUF Models
+
+| Model | Params | Quant | Size | Suggested RAM | Source Repository |
+|---|---|---|---|---|---|
+| Qwen2.5 0.5B Instruct | 0.5B | `Q4_K_M` | 491 MB | 1.4 GB+ | `Qwen/Qwen2.5-0.5B-Instruct-GGUF` |
+| Qwen2.5 0.5B Instruct (HQ) | 0.5B | `Q8_0` | 676 MB | 1.9 GB+ | `Qwen/Qwen2.5-0.5B-Instruct-GGUF` |
+| Qwen2.5 1.5B Instruct | 1.5B | `Q4_K_M` | 1.12 GB | 2.8 GB+ | `Qwen/Qwen2.5-1.5B-Instruct-GGUF` |
+| Qwen2.5 3B Instruct | 3B | `Q4_K_M` | 2.10 GB | 4.8 GB+ | `Qwen/Qwen2.5-3B-Instruct-GGUF` |
+
+You can also import any local Qwen `.gguf` file via **Models → Import**.
+
+---
+
+## Setup & Permissions
+
+1. Open the app and go to **Models** to download a compatible Qwen2.5 GGUF model (or import one locally).
+2. Tap **Load Local** to map the GGUF weights into native memory.
+3. On **Home**, grant the optional/required Android bridges:
+   - **Accessibility Service**: Enable *Overtake AI Screen Agent* under Android Settings → Accessibility.
+   - **Floating Overlay**: Allow *Display over other apps* for the movable bubble.
+   - **Microphone**: Optional for hands-free Speech-to-Text voice tasks.
+   - **Notifications**: Recommended for persistent foreground overlay stop controls.
+
+---
+
+## Toolchain Compatibility Note
+
+The requested legacy toolchain (`Gradle 8.2 / AGP 8.2.2 / Kotlin 1.9.22 / SDK 34`) cannot compile official **Material 3 Expressive** APIs (`MaterialExpressiveTheme`, `MotionScheme`, `MaterialShapes`, `HorizontalFloatingToolbar`, `SplitButtonLayout`, `LinearWavyProgressIndicator`) or the modern Compose BOM (`2026.06.01`). This project uses the container's verified compatible stack:
+
+- **Gradle**: `9.3.1`
+- **AGP**: `9.1.1`
+- **Kotlin**: `2.4.21`
+- **Compose BOM**: `2026.06.01`
+- **Material 3 Expressive**: `androidx.compose.material3:material3:1.5.0`
+- **compileSdk / targetSdk**: `37` (`minSdk = 24`, with runtime `Build.VERSION.SDK_INT` guards for API 26+ overlay/notification features)
+
+---
+
+## GitHub Actions CI & Automatic Releases
+
+See `.github/workflows/android-build.yml`:
+- Builds on every push to `main` and manual `workflow_dispatch`.
+- Runs up to **3 bounded build-and-repair attempts**, logging diagnostics under `build-diagnostics/`.
+- Optional AI-assisted diagnostics can be connected securely via GitHub Secrets (`REPAIR_API_KEY`, `REPAIR_API_URL`) without hardcoding tokens.
+- Tag pushes (`v*.*.*`) create a duplicate-safe GitHub Release attaching the verified debug APK (`Overtake-AI.apk`). Broken/missing APKs are never published.
+
+---
+
+## Known Limitations
+
+- Screens marked `FLAG_SECURE` (e.g., banking apps, password vaults, DRM video) or system lock screens do not expose accessibility trees. Overtake AI reports this transparently instead of inventing UI nodes.
+- Real inference speed depends on CPU cores, thermal throttling, quantization, and available RAM.

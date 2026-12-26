@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">Overtake AI</string>
+    <string name="accessibility_service_label">Overtake AI Screen Agent</string>
+    <string name="accessibility_service_description">Allows Overtake AI to observe visible screen elements and execute user-approved interactions using your local on-device Qwen model. Password fields are always excluded and sensitive actions require explicit confirmation.</string>
+    <string name="overlay_notification_channel_name">Overtake AI Floating Assistant</string>
+    <string name="overlay_notification_channel_desc">Keeps the movable Overtake AI floating assistant active while you switch between apps.</string>
+    <string name="overlay_notification_title">Overtake AI is active</string>
+    <string name="overlay_notification_text">Tap the floating bubble to open or stop tasks anytime.</string>
+    <string name="overlay_action_stop">Stop Task</string>
+    <string name="overlay_action_hide">Hide Overlay</string>
+    <string name="download_notification_channel_name">Model Downloads</string>
+    <string name="download_notification_channel_desc">Shows download and verification progress for local Qwen GGUF models.</string>
+    <string name="cd_app_logo">Overtake AI emblem</string>
+    <string name="cd_hero_banner">Abstract neural glass core artwork</string>
+    <string name="cd_model_setup">Illustration of downloading a local Qwen model</string>
+    <string name="cd_agent_avatar">Overtake AI assistant orb</string>
+    <string name="cd_stop_task">Stop active task immediately</string>
+    <string name="cd_voice_input">Toggle voice input</string>
+    <string name="cd_send_task">Execute instruction</string>
+    <string name="cd_expand_bubble">Open Overtake AI assistant</string>
+    <string name="cd_collapse_overlay">Collapse to floating bubble</string>
+    <string name="cd_close_overlay">Close floating overlay</string>
+    <string name="cd_inspect_screen">Inspect current accessible screen elements</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Overtake AI",
+  "description": "On-device Android AI agent powered by local Qwen models, a floating assistant bubble, voice control, and approval-gated Accessibility automation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
