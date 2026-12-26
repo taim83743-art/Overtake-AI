@@ -1,42 +1,77 @@
-name: Android Build, Repair & Release
+name: Android Build, Auto-Repair & Release
 
 on:
   push:
     branches:
-      - main
+      - '**'
     tags:
-      - 'v*.*.*'
+      - 'v*'
+  pull_request:
+    branches:
+      - '**'
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-and-repair:
-    name: Build Overtake AI APK
+  build-repair-release:
+    name: Build & Publish Overtake AI APK
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21 (required by Gradle 9 / AGP 9)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
-      - name: Setup Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Setup Gradle cache
+      - name: Accept Android SDK licenses & install required platform
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          # Install build-tools & highest available platform matching compileSdk
+          sdkmanager "platform-tools" "build-tools;36.0.0" || true
+          COMPILE_SDK=$(grep -oE 'release\([0-9]+\)' app/build.gradle.kts | grep -oE '[0-9]+' | head -n 1 || echo "36")
+          echo "Detected compileSdk=${COMPILE_SDK}"
+          sdkmanager "platforms;android-${COMPILE_SDK}" || sdkmanager "platforms;android-36" || true
+
+      - name: Decode debug keystore for CI signing
+        run: |
+          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+            echo "Decoded debug.keystore from debug.keystore.base64"
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            echo "Generated debug.keystore for CI debug signing"
+          fi
+
+      - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
       - name: Ensure gradlew is executable
-        run: chmod +x ./gradlew || true
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+          fi
 
-      - name: Build with bounded automatic repair (max 3 attempts)
+      - name: Build APK with automatic error diagnosis & repair (max 3 attempts)
         id: build_loop
         env:
           REPAIR_API_KEY: ${{ secrets.REPAIR_API_KEY }}
@@ -44,69 +79,58 @@ jobs:
         run: |
           set -u
           mkdir -p build-diagnostics
+          echo "# Overtake AI Build & Repair Log" > build-diagnostics/repair-history.md
+          echo "- Commit: \`${GITHUB_SHA}\`" >> build-diagnostics/repair-history.md
+          echo "- Ref: \`${GITHUB_REF}\`" >> build-diagnostics/repair-history.md
+
           BUILD_OK=0
           ATTEMPT=1
           MAX_ATTEMPTS=3
+          EXTRA_FLAGS=""
 
           while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
-            echo "=== Gradle build attempt ${ATTEMPT}/${MAX_ATTEMPTS} ==="
+            echo "=== Gradle build attempt ${ATTEMPT}/${MAX_ATTEMPTS} (flags: ${EXTRA_FLAGS:-none}) ==="
             LOG_FILE="build-diagnostics/attempt-${ATTEMPT}.log"
 
-            if ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee "$LOG_FILE"; then
+            if [ -f ./gradlew ]; then
+              GRADLE_CMD="./gradlew"
+            else
+              GRADLE_CMD="gradle"
+            fi
+
+            if $GRADLE_CMD :app:assembleDebug --stacktrace --no-daemon $EXTRA_FLAGS 2>&1 | tee "$LOG_FILE"; then
               APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
               if [ -f "$APK_PATH" ]; then
                 echo "Build succeeded on attempt ${ATTEMPT}!"
                 cp "$APK_PATH" "build-diagnostics/Overtake-AI.apk"
-                echo "succeeded=true" >> "$GITHUB_OUTPUT"
-                echo "attempt=${ATTEMPT}" >> "$GITHUB_OUTPUT"
+                {
+                  echo "succeeded=true"
+                  echo "attempt=${ATTEMPT}"
+                  echo "apk_size=$(du -h build-diagnostics/Overtake-AI.apk | cut -f1)"
+                } >> "$GITHUB_OUTPUT"
+                echo "" >> build-diagnostics/repair-history.md
+                echo "**Result:** Build succeeded on attempt ${ATTEMPT}!" >> build-diagnostics/repair-history.md
                 BUILD_OK=1
                 break
               fi
             fi
 
-            echo "Attempt ${ATTEMPT} failed. Capturing diagnostics..." | tee -a "build-diagnostics/repair-history.log"
-            grep -E "e: |ERROR:|FAILURE:|Could not resolve|Unresolved reference|Incompatible" "$LOG_FILE" | head -n 60 > "build-diagnostics/attempt-${ATTEMPT}-errors.txt" || true
-
-            if [ "$ATTEMPT" -eq "$MAX_ATTEMPTS" ]; then
-              break
-            fi
-
-            # Targeted deterministic repairs
-            REPAIRED=0
-            if grep -q "Permission denied" "$LOG_FILE" && [ -f ./gradlew ]; then
-              chmod +x ./gradlew
-              echo "Attempt ${ATTEMPT}: fixed gradlew executable bit" >> "build-diagnostics/repair-history.log"
-              REPAIRED=1
-            fi
-
-            if grep -q "SDK location not found" "$LOG_FILE"; then
-              if [ -n "${ANDROID_HOME:-}" ]; then
-                echo "sdk.dir=${ANDROID_HOME}" > local.properties
-                echo "Attempt ${ATTEMPT}: wrote ANDROID_HOME to local.properties for CI runner" >> "build-diagnostics/repair-history.log"
-                REPAIRED=1
-              fi
-            fi
-
-            # Optional external AI-assisted patch hook when configured via GitHub Secrets
-            if [ "$REPAIRED" -eq 0 ] && [ -n "${REPAIR_API_KEY:-}" ] && [ -n "${REPAIR_API_URL:-}" ]; then
-              echo "Invoking configured repair endpoint via GitHub Secret..." >> "build-diagnostics/repair-history.log"
-              ERR_PAYLOAD=$(head -c 6000 "build-diagnostics/attempt-${ATTEMPT}-errors.txt" | jq -Rs .)
-              curl -sS -X POST "$REPAIR_API_URL" \
-                -H "Authorization: Bearer ${REPAIR_API_KEY}" \
-                -H "Content-Type: application/json" \
-                -d "{\"attempt\": ${ATTEMPT}, \"errors\": ${ERR_PAYLOAD}}" \
-                > "build-diagnostics/attempt-${ATTEMPT}-ai-diagnosis.json" || true
-              echo "Saved AI diagnosis to build-diagnostics/attempt-${ATTEMPT}-ai-diagnosis.json (manual patch review required; no blind overwrite)." >> "build-diagnostics/repair-history.log"
-            elif [ "$REPAIRED" -eq 0 ]; then
-              echo "Attempt ${ATTEMPT}: no safe deterministic repair matched; configure REPAIR_API_KEY and REPAIR_API_URL secrets for AI-assisted diagnostics." >> "build-diagnostics/repair-history.log"
+            echo "Attempt ${ATTEMPT} failed. Diagnosing error..."
+            python3 .github/scripts/diagnose_and_repair.py "$ATTEMPT" "$LOG_FILE" || true
+            if [ -f build-diagnostics/next-flags.txt ]; then
+              EXTRA_FLAGS="$(cat build-diagnostics/next-flags.txt)"
             fi
 
             ATTEMPT=$((ATTEMPT + 1))
           done
 
+          if [ -f build-diagnostics/repair-history.md ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            cat build-diagnostics/repair-history.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
           if [ "$BUILD_OK" -ne 1 ]; then
             echo "succeeded=false" >> "$GITHUB_OUTPUT"
-            echo "All ${MAX_ATTEMPTS} attempts failed. Uploading diagnostics only."
+            echo "All ${MAX_ATTEMPTS} build attempts failed. Diagnostics saved; no broken APK will be released."
             exit 1
           fi
 
@@ -126,27 +150,53 @@ jobs:
           path: build-diagnostics/
           if-no-files-found: warn
 
-      - name: Check existing GitHub Release (avoid duplicates)
-        if: startsWith(github.ref, 'refs/tags/v') && steps.build_loop.outputs.succeeded == 'true'
-        id: check_release
+      - name: Publish automatically to GitHub Releases
+        if: github.event_name != 'pull_request' && steps.build_loop.outputs.succeeded == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          APK="build-diagnostics/Overtake-AI.apk"
+          if [ ! -f "$APK" ]; then
+            echo "APK missing; refusing to publish release."
+            exit 1
           fi
 
-      - name: Create GitHub Release with debug APK
-        if: startsWith(github.ref, 'refs/tags/v') && steps.build_loop.outputs.succeeded == 'true' && steps.check_release.outputs.exists == 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          NOTES="Experimental debug release (${TAG}) of **Overtake AI** built on CI attempt #${{ steps.build_loop.outputs.attempt }}.\n\n- On-device Qwen2.5 GGUF runtime (llama.cpp)\n- Android Accessibility Service with password redaction\n- Floating assistant overlay bubble\n- Material 3 Expressive design system\n\n*Note: This release attaches a debug-signed APK (`Overtake-AI.apk`).*"
-          gh release create "$TAG" build-diagnostics/Overtake-AI.apk \
-            --title "Overtake AI ${TAG} (Debug APK)" \
-            --notes "$(printf '%b' "$NOTES")" \
-            --prerelease
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            TITLE="Overtake AI ${TAG} (Debug APK)"
+            PRERELEASE_FLAG="--prerelease"
+          else
+            TAG="latest-debug"
+            TITLE="Overtake AI — Latest Debug Build (#${GITHUB_RUN_NUMBER})"
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          printf '%s\n' \
+            "Automated build of **Overtake AI** from commit \`${SHORT_SHA}\` on \`${GITHUB_REF_NAME}\`." \
+            "" \
+            "- **Build attempt:** #${{ steps.build_loop.outputs.attempt }}" \
+            "- **APK size:** ${{ steps.build_loop.outputs.apk_size }}" \
+            "- **Signing:** Debug-signed APK (\`Overtake-AI.apk\`)" \
+            "- **Engine:** Local on-device Qwen2.5 GGUF (\`llama.cpp\`)" \
+            "- **UI:** Official Material 3 Expressive (\`material3:1.5.0\`)" \
+            "" \
+            "Install the attached \`Overtake-AI.apk\` on an Android device (allow unknown apps if prompted)." \
+            > build-diagnostics/release-notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$TAG" = "latest-debug" ]; then
+              echo "Updating rolling latest-debug release..."
+              gh release upload "$TAG" "$APK" --clobber
+              gh release edit "$TAG" --title "$TITLE" --notes-file build-diagnostics/release-notes.md
+            else
+              echo "Release ${TAG} already exists; skipping duplicate creation."
+            fi
+          else
+            echo "Creating new GitHub Release ${TAG}..."
+            gh release create "$TAG" "$APK" \
+              --title "$TITLE" \
+              --notes-file build-diagnostics/release-notes.md \
+              $PRERELEASE_FLAG
+          fi

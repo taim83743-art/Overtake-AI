@@ -59,11 +59,12 @@ The requested legacy toolchain (`Gradle 8.2 / AGP 8.2.2 / Kotlin 1.9.22 / SDK 34
 
 ## GitHub Actions CI & Automatic Releases
 
-See `.github/workflows/android-build.yml`:
-- Builds on every push to `main` and manual `workflow_dispatch`.
-- Runs up to **3 bounded build-and-repair attempts**, logging diagnostics under `build-diagnostics/`.
-- Optional AI-assisted diagnostics can be connected securely via GitHub Secrets (`REPAIR_API_KEY`, `REPAIR_API_URL`) without hardcoding tokens.
-- Tag pushes (`v*.*.*`) create a duplicate-safe GitHub Release attaching the verified debug APK (`Overtake-AI.apk`). Broken/missing APKs are never published.
+See `.github/workflows/android-build.yml` and `.github/scripts/diagnose_and_repair.py`:
+- Starts automatically on **every branch push (`**`), tag push (`v*`), pull request**, and manual `workflow_dispatch`.
+- Sets up **JDK 21** (required for Gradle `9.3.1` / AGP `9.1.1`), installs the matching Android SDK platform, and decodes `debug.keystore.base64` (or generates a debug keystore if absent).
+- Runs up to **3 bounded build-and-repair attempts**: automatically detects and repairs missing `debug.keystore`, non-executable `./gradlew`, missing `local.properties` SDK path, missing Android SDK platforms/licenses, JVM heap OOM (`-Xmx4096m`), and stale dependency caches (`--refresh-dependencies`). Logs every error and applied fix into the GitHub Step Summary and `build-diagnostics/`.
+- Automatically publishes **`Overtake-AI.apk`** to **GitHub Releases** on every successful push (updating the `latest-debug` release on branch pushes, or creating a versioned release without duplicates on `v*` tags). Broken/missing APKs are never published.
+- Optional external AI diagnosis can be enabled securely via GitHub Secrets (`REPAIR_API_KEY`, `REPAIR_API_URL`).
 
 ---
 
