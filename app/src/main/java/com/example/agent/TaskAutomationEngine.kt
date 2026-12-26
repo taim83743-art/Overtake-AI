@@ -45,7 +45,7 @@ class TaskAutomationEngine(
             repository.addMessage(role = "user", content = cleanInput, taskId = taskId)
 
             if (modelId == null) {
-                val msg = "No local Qwen model loaded. Download and load a model in the Models tab first."
+                val msg = "No local Qwen model loaded. Open the Models tab to download or load one — once installed it auto-loads automatically."
                 repository.addMessage(role = "assistant", content = msg, taskId = taskId)
                 repository.updateTaskProgress(taskId, "FAILED", AgentPhase.IDLE.name, summary = msg)
                 _taskState.value = ActiveTaskState(
@@ -126,9 +126,10 @@ class TaskAutomationEngine(
         val stepLog = mutableListOf<String>()
         var lastTps: Float? = null
         var report = ""
+        val parsedIntent = parseExplicitAppSearchIntent(instruction)
 
         for (step in 1..limit) {
-            pushPhase(taskId, instruction, AgentPhase.OBSERVE, step, limit, "Capturing active screen via Accessibility…")
+            pushPhase(taskId, instruction, AgentPhase.OBSERVE, step, limit, "Reading active screen via Accessibility…")
             val before = if (settings.autoReadScreen) {
                 AccessibilityBridge.refreshNow()
             } else {
@@ -141,11 +142,11 @@ class TaskAutomationEngine(
                 AgentPhase.UNDERSTAND,
                 step,
                 limit,
-                if (before.isAccessible) "Reading ${before.elementCount} elements in ${before.appLabel}."
-                else "Screen inaccessible — answering from instruction only.",
+                if (before.isAccessible) "Viewing ${before.appLabel} (${before.elementCount} controls)"
+                else "No accessible screen exposed — reasoning from instruction.",
             )
 
-            pushPhase(taskId, instruction, AgentPhase.PLAN, step, limit, "Qwen planning next step…")
+            pushPhase(taskId, instruction, AgentPhase.PLAN, step, limit, "Local Qwen planning step $step…")
             val buffer = StringBuilder()
             val sysPrompt = agentSystemPrompt(settings.executionMode)
             val usrPrompt = agentStepPrompt(instruction, before, stepLog, step, limit)
@@ -156,24 +157,51 @@ class TaskAutomationEngine(
                 lastTps = chunk.tokensPerSecond
                 _taskState.value = _taskState.value.copy(
                     streamingPreview = chunk.fullText,
-                    statusDetail = "Generating (${chunk.tokensGenerated} tok, ${String.format("%.1f", chunk.tokensPerSecond)} t/s)",
+                    statusDetail = "Thinking (${chunk.tokensGenerated} tok · ${String.format("%.1f", chunk.tokensPerSecond)} t/s)",
                 )
             }
 
-            val plan = StructuredPlanParser.parse(buffer.toString(), before)
+            var plan = StructuredPlanParser.parse(buffer.toString(), before)
+            var candidate = plan.actions.firstOrNull()
+            var usedGrounding = false
+
+            // Transparent real-device grounding when a tiny quantized model (e.g. 0.5B Q2_K)
+            // fails to emit a JSON action for an explicit "open/enter <app> [and search <query>]" command.
+            if (shouldUseGrounding(candidate, parsedIntent, before, stepLog, step)) {
+                val grounded = buildGroundedAction(parsedIntent!!, before, stepLog)
+                if (grounded != null) {
+                    candidate = grounded
+                    usedGrounding = true
+                    plan = plan.copy(
+                        actions = listOf(grounded),
+                        isTaskComplete = grounded.submitAfter && parsedIntent.searchQuery.isNotBlank(),
+                        finalReport = if (grounded.submitAfter && parsedIntent.searchQuery.isNotBlank()) {
+                            "Opened ${parsedIntent.appName} and searched for \"${parsedIntent.searchQuery}\"."
+                        } else {
+                            grounded.rationale
+                        },
+                    )
+                }
+            }
+
             _taskState.value = _taskState.value.copy(currentPlan = plan, streamingPreview = "")
 
-            val candidate = plan.actions.firstOrNull()
             if (candidate == null ||
                 candidate.actionType == AgentActionType.RESPOND_ONLY ||
                 candidate.actionType == AgentActionType.COMPLETE
             ) {
-                report = plan.finalReport.ifBlank { plan.understanding }
+                report = buildFinalReport(stepLog, plan.finalReport.ifBlank { plan.understanding })
                 break
             }
 
             val assessment = SafetyGuard.assess(candidate, instruction, before.packageName, settings)
-            val action = candidate.copy(riskLevel = assessment.riskLevel, riskReason = assessment.reason)
+            val action = candidate.copy(
+                riskLevel = assessment.riskLevel,
+                riskReason = assessment.reason,
+                submitAfter = candidate.submitAfter ||
+                    (candidate.actionType == AgentActionType.SET_TEXT &&
+                        (instruction.lowercase().contains("search") || candidate.targetLabel.lowercase().contains("search"))),
+            )
 
             if (settings.executionMode == ExecutionMode.ASK_ONLY) {
                 report = "Suggested action: ${action.actionType} on \"${action.targetLabel}\". ${plan.finalReport}"
@@ -181,9 +209,11 @@ class TaskAutomationEngine(
                 break
             }
 
+            // Keep strict confirmation for HIGH_CONFIRM_REQUIRED actions and STEP_BY_STEP mode.
+            // In PLAN_PREVIEW, allow safe navigation actions (OPEN_APP, scroll, search/press enter)
+            // to execute smoothly right when the user asks.
             val mustConfirm = assessment.riskLevel == RiskLevel.HIGH_CONFIRM_REQUIRED ||
-                settings.executionMode == ExecutionMode.STEP_BY_STEP ||
-                (settings.executionMode == ExecutionMode.PLAN_PREVIEW && step == 1)
+                settings.executionMode == ExecutionMode.STEP_BY_STEP
 
             var approved = true
             if (mustConfirm) {
@@ -216,37 +246,45 @@ class TaskAutomationEngine(
                 }
             }
 
-            pushPhase(taskId, instruction, AgentPhase.EXECUTE, step, limit, "Performing ${action.actionType} on \"${action.targetLabel}\"…")
+            val prefix = if (usedGrounding) "Running" else "Executing"
+            pushPhase(taskId, instruction, AgentPhase.EXECUTE, step, limit, "$prefix ${action.actionType} on \"${action.targetLabel}\"…")
             val result = performAction(action)
 
-            pushPhase(taskId, instruction, AgentPhase.VERIFY, step, limit, "Checking screen outcome…")
-            delay(480L)
+            pushPhase(taskId, instruction, AgentPhase.VERIFY, step, limit, "Verifying outcome…")
+            delay(if (action.actionType == AgentActionType.OPEN_APP) 950L else 520L)
             val after = AccessibilityBridge.refreshNow()
             val changed = after.packageName != before.packageName ||
                 after.elementCount != before.elementCount ||
                 after.elements.take(6).map { it.displayLabel } != before.elements.take(6).map { it.displayLabel }
             val verifyText = if (result.success) {
-                "${result.message} ${if (changed) "Screen updated (${after.appLabel})." else "Screen unchanged."}"
+                "${result.message}${if (changed) " Screen is now ${after.appLabel}." else ""}"
             } else {
                 result.message
             }
 
-            recordStepLog(taskId, step, AgentPhase.VERIFY.name, action, approved, result.success, verifyText)
-            stepLog += "Step $step: ${action.actionType} \"${action.targetLabel}\" -> $verifyText"
+            val sourceNote = if (usedGrounding) "$verifyText (grounded command)" else verifyText
+            recordStepLog(taskId, step, AgentPhase.VERIFY.name, action, approved, result.success, sourceNote)
+            stepLog += "Step $step: ${action.actionType} \"${action.targetLabel}\" -> $sourceNote"
 
             if (!result.success) {
-                report = "Stopped on step $step: $verifyText"
+                report = buildFinalReport(stepLog, "Stopped on step $step: $verifyText")
                 break
             }
-            if (plan.isTaskComplete) {
-                report = plan.finalReport.ifBlank { verifyText }
+
+            // If we opened an app and the user still has a search query remaining, keep looping!
+            val stillNeedsSearch = parsedIntent != null &&
+                parsedIntent.searchQuery.isNotBlank() &&
+                !stepLog.any { it.contains("SET_TEXT") && it.contains(parsedIntent.searchQuery, ignoreCase = true) }
+
+            if (plan.isTaskComplete && !stillNeedsSearch) {
+                report = buildFinalReport(stepLog, plan.finalReport.ifBlank { verifyText })
                 break
             }
             if (step < limit) {
-                pushPhase(taskId, instruction, AgentPhase.REPEAT, step, limit, "Continuing to next step…")
-                delay(200L)
+                pushPhase(taskId, instruction, AgentPhase.REPEAT, step, limit, "Moving to next step…")
+                delay(220L)
             } else {
-                report = "Finished $limit steps. Latest: $verifyText"
+                report = buildFinalReport(stepLog, "Finished $limit steps. Latest: $verifyText")
             }
         }
 
@@ -268,10 +306,16 @@ class TaskAutomationEngine(
 
     private fun performAction(action: PlannedAction): ActionExecutionResult {
         val svc = AccessibilityBridge.getService()
-            ?: return ActionExecutionResult(false, "Enable Overtake AI Accessibility Service to run device actions.")
+            ?: return ActionExecutionResult(false, "Enable Overtake AI Accessibility Service to perform device actions.")
         return when (action.actionType) {
             AgentActionType.CLICK -> svc.executeClick(action.targetNodeId, action.targetLabel)
-            AgentActionType.SET_TEXT -> svc.executeSetText(action.targetNodeId, action.inputText, action.targetLabel)
+            AgentActionType.SET_TEXT -> svc.executeSetText(
+                nodeId = action.targetNodeId,
+                newText = action.inputText,
+                fallbackLabel = action.targetLabel,
+                submitAfter = action.submitAfter,
+            )
+            AgentActionType.PRESS_ENTER -> svc.executeImeEnter(action.targetNodeId, action.targetLabel)
             AgentActionType.SCROLL_FORWARD -> svc.executeScroll(action.targetNodeId, forward = true)
             AgentActionType.SCROLL_BACKWARD -> svc.executeScroll(action.targetNodeId, forward = false)
             AgentActionType.OPEN_APP -> svc.launchApp(action.targetLabel.ifBlank { action.inputText })
@@ -280,6 +324,90 @@ class TaskAutomationEngine(
             AgentActionType.GLOBAL_RECENTS -> svc.executeGlobalRecents()
             AgentActionType.RESPOND_ONLY, AgentActionType.COMPLETE -> ActionExecutionResult(true, "Done.")
         }
+    }
+
+    private fun buildFinalReport(stepLog: List<String>, headline: String): String {
+        if (stepLog.isEmpty()) return headline
+        return buildString {
+            appendLine(headline.trim())
+            appendLine()
+            stepLog.forEach { appendLine("• $it") }
+        }.trim()
+    }
+
+    private fun shouldUseGrounding(
+        candidate: PlannedAction?,
+        parsedIntent: ExplicitIntent?,
+        screen: ScreenContext,
+        stepLog: List<String>,
+        step: Int,
+    ): Boolean {
+        if (parsedIntent == null) return false
+        if (step > 4) return false
+        val qwenMissedAction = candidate == null ||
+            candidate.actionType == AgentActionType.RESPOND_ONLY ||
+            candidate.actionType == AgentActionType.COMPLETE
+        if (!qwenMissedAction) return false
+        val hasApp = parsedIntent.appName.isNotBlank() &&
+            !screen.appLabel.contains(parsedIntent.appName, ignoreCase = true) &&
+            !stepLog.any { it.contains("OPEN_APP") }
+        val hasSearch = parsedIntent.searchQuery.isNotBlank() &&
+            !stepLog.any { it.contains("SET_TEXT") }
+        return hasApp || hasSearch
+    }
+
+    private fun buildGroundedAction(
+        intent: ExplicitIntent,
+        screen: ScreenContext,
+        stepLog: List<String>,
+    ): PlannedAction? {
+        val openedAlready = stepLog.any { it.contains("OPEN_APP") } ||
+            (intent.appName.isNotBlank() && screen.appLabel.contains(intent.appName, ignoreCase = true))
+
+        if (intent.appName.isNotBlank() && !openedAlready) {
+            return PlannedAction(
+                actionType = AgentActionType.OPEN_APP,
+                targetLabel = intent.appName,
+                rationale = "Launch ${intent.appName} to complete your request.",
+            )
+        }
+
+        if (intent.searchQuery.isNotBlank()) {
+            // If an editable search field is visible, type and submit immediately
+            val editable = screen.elements.firstOrNull {
+                !it.isPasswordProtected && it.isEditable &&
+                    (it.displayLabel.contains("search", ignoreCase = true) ||
+                        it.viewIdResourceName.contains("search", ignoreCase = true))
+            } ?: screen.elements.firstOrNull { !it.isPasswordProtected && it.isEditable }
+
+            if (editable != null) {
+                return PlannedAction(
+                    actionType = AgentActionType.SET_TEXT,
+                    targetNodeId = editable.nodeId,
+                    targetLabel = editable.displayLabel,
+                    inputText = intent.searchQuery,
+                    rationale = "Search for \"${intent.searchQuery}\" in ${screen.appLabel}.",
+                    submitAfter = true,
+                )
+            }
+
+            // Otherwise tap the Search icon/button to open the input field
+            val searchBtn = screen.elements.firstOrNull {
+                !it.isPasswordProtected && it.isClickable &&
+                    (it.contentDescription.contains("search", ignoreCase = true) ||
+                        it.text.contains("search", ignoreCase = true) ||
+                        it.viewIdResourceName.contains("search", ignoreCase = true))
+            }
+            if (searchBtn != null) {
+                return PlannedAction(
+                    actionType = AgentActionType.CLICK,
+                    targetNodeId = searchBtn.nodeId,
+                    targetLabel = searchBtn.displayLabel,
+                    rationale = "Open search bar in ${screen.appLabel}.",
+                )
+            }
+        }
+        return null
     }
 
     private suspend fun recordStepLog(
@@ -329,10 +457,17 @@ class TaskAutomationEngine(
     }
 
     private fun agentSystemPrompt(mode: ExecutionMode): String = buildString {
-        appendLine("You are Overtake AI, a local Android agent running Qwen on-device.")
-        appendLine("Respond ONLY with JSON:")
-        appendLine("{\"understanding\":\"...\",\"complete\":true,\"report\":\"...\",\"actions\":[{\"type\":\"CLICK|SET_TEXT|SCROLL_FORWARD|SCROLL_BACKWARD|OPEN_APP|GLOBAL_BACK|GLOBAL_HOME|GLOBAL_RECENTS|RESPOND_ONLY|COMPLETE\",\"nodeId\":\"n1\",\"label\":\"...\",\"text\":\"\",\"reason\":\"...\"}]}")
-        appendLine("Use only visible node IDs. Never touch passwords. Mode: ${mode.name}.")
+        appendLine("You are Overtake AI, an autonomous local Android device agent powered by Qwen via llama.cpp.")
+        appendLine("You HAVE real control over this Android phone through Android Accessibility APIs.")
+        appendLine("When the user asks you to open an app, tap, search, type, or scroll, DO IT directly by outputting a JSON action.")
+        appendLine("Available action types: OPEN_APP, CLICK, SET_TEXT, PRESS_ENTER, SCROLL_FORWARD, SCROLL_BACKWARD, GLOBAL_BACK, GLOBAL_HOME, GLOBAL_RECENTS, RESPOND_ONLY, COMPLETE.")
+        appendLine("Respond with ONE valid JSON object only, no markdown commentary:")
+        appendLine("""{"understanding":"Open YouTube to search","complete":false,"report":"","actions":[{"type":"OPEN_APP","nodeId":"","label":"YouTube","text":"","submit":false,"reason":"Open YouTube first"}]}""")
+        appendLine("Rules:")
+        appendLine("- If the requested app is not open yet, output OPEN_APP first with complete:false.")
+        appendLine("- For typing in a search box, output SET_TEXT with text and submit:true.")
+        appendLine("- Never touch password fields. Only use visible nodeIds from the screen list.")
+        appendLine("- Mode: ${mode.name}.")
     }
 
     private fun agentStepPrompt(
@@ -345,9 +480,46 @@ class TaskAutomationEngine(
         appendLine("GOAL: $instruction")
         appendLine("STEP: $step/$limit")
         if (history.isNotEmpty()) {
-            appendLine("HISTORY:")
+            appendLine("DONE SO FAR:")
             history.takeLast(4).forEach { appendLine("- $it") }
         }
         appendLine(screen.toPromptContext())
+    }
+
+    internal data class ExplicitIntent(
+        val appName: String,
+        val searchQuery: String,
+    )
+
+    companion object {
+        internal fun parseExplicitAppSearchIntent(instruction: String): ExplicitIntent? {
+            val trimmed = instruction.trim()
+            val lower = trimmed.lowercase()
+            val openPrefixes = listOf("enter ", "open ", "launch ", "go to ", "start ")
+            val matchedPrefix = openPrefixes.firstOrNull { lower.startsWith(it) }
+
+            if (matchedPrefix != null) {
+                val rest = trimmed.substring(matchedPrefix.length).trim()
+                val splitToken = listOf(" and search for ", " and search ", " then search for ", " then search ")
+                    .firstOrNull { rest.lowercase().contains(it) }
+                return if (splitToken != null) {
+                    val idx = rest.lowercase().indexOf(splitToken)
+                    ExplicitIntent(
+                        appName = rest.substring(0, idx).trim(),
+                        searchQuery = rest.substring(idx + splitToken.length).trim(),
+                    )
+                } else {
+                    ExplicitIntent(appName = rest.trim(), searchQuery = "")
+                }
+            }
+
+            if (lower.startsWith("search for ")) {
+                return ExplicitIntent(appName = "", searchQuery = trimmed.substring(11).trim())
+            }
+            if (lower.startsWith("search ")) {
+                return ExplicitIntent(appName = "", searchQuery = trimmed.substring(7).trim())
+            }
+            return null
+        }
     }
 }

@@ -113,4 +113,58 @@ class OvertakeAgentUnitTest {
         val ok = HardwareInspector.evaluateCompatibility(goodDevice, smallest.sizeBytes, smallest.ramRequiredMb)
         assertTrue(ok.canDownload)
     }
+
+    @Test
+    fun structuredPlanParserHandlesFencedJsonNestedBracesAndShorthandWithoutRegex() {
+        val screen = ScreenContext(
+            packageName = "com.android.launcher",
+            appLabel = "Home",
+            isAccessible = true,
+            elementCount = 0,
+            elements = emptyList(),
+        )
+        val nestedRaw = """
+            Here is the plan:
+            ```json
+            {"understanding":"Open YouTube {video}","complete":false,"report":"","actions":[{"type":"OPEN_APP","label":"YouTube","text":"","reason":"Launch app"}]}
+            ```
+        """.trimIndent()
+        val plan = StructuredPlanParser.parse(nestedRaw, screen)
+        assertEquals(1, plan.actions.size)
+        assertEquals(AgentActionType.OPEN_APP, plan.actions.first().actionType)
+        assertEquals("YouTube", plan.actions.first().targetLabel)
+
+        val shorthand = StructuredPlanParser.parse("""{"open_app": "YouTube"}""", screen)
+        assertEquals(AgentActionType.OPEN_APP, shorthand.actions.first().actionType)
+        assertEquals("YouTube", shorthand.actions.first().targetLabel)
+
+        val enterAction = StructuredPlanParser.parse("""{"type":"PRESS_ENTER","reason":"Submit"}""", screen)
+        assertEquals(AgentActionType.PRESS_ENTER, enterAction.actions.first().actionType)
+    }
+
+    @Test
+    fun explicitAppAndSearchIntentParserExtractsTargetAndQuery() {
+        val parsed = com.example.agent.TaskAutomationEngine.parseExplicitAppSearchIntent("enter youtube and search for chatgpt")
+        assertEquals("youtube", parsed?.appName)
+        assertEquals("chatgpt", parsed?.searchQuery)
+
+        val openOnly = com.example.agent.TaskAutomationEngine.parseExplicitAppSearchIntent("Open Settings")
+        assertEquals("Settings", openOnly?.appName)
+        assertEquals("", openOnly?.searchQuery)
+    }
+
+    @Test
+    fun safetyGuardAllowsSafeOpenAppAndPressEnter() {
+        val settings = UserSettings()
+        val openYt = PlannedAction(AgentActionType.OPEN_APP, "", "YouTube", "", "Launch YouTube")
+        assertEquals(
+            RiskLevel.SAFE,
+            SafetyGuard.assess(openYt, "enter youtube and search for chatgpt", "com.android.launcher", settings).riskLevel,
+        )
+        val submit = PlannedAction(AgentActionType.PRESS_ENTER, "n1", "Search")
+        assertEquals(
+            RiskLevel.SAFE,
+            SafetyGuard.assess(submit, "search for chatgpt", "com.google.android.youtube", settings).riskLevel,
+        )
+    }
 }

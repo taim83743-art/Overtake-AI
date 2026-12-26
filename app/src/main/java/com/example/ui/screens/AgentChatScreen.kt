@@ -28,13 +28,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Visibility
@@ -50,17 +49,15 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SplitButtonDefaults
 import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,15 +69,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.R
 import com.example.accessibility.ScreenContext
 import com.example.agent.ActiveTaskState
@@ -92,6 +86,7 @@ import com.example.data.prefs.ExecutionMode
 import com.example.ui.components.EmergencyStopButton
 import com.example.ui.components.ExpressiveBusyIndicator
 import com.example.ui.components.ExpressiveWaveProgress
+import com.example.ui.components.OvertakeSkyEmblem
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.MonoCodeStyle
@@ -121,13 +116,13 @@ fun AgentChatScreen(
     onCloseScreenSheet: () -> Unit,
     onClearChat: () -> Unit,
     onOpenModels: () -> Unit,
+    onPopOutBubble: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val semantic = LocalSemanticColors.current
     var draft by remember { mutableStateOf("") }
     var modeMenuOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val previewAvatar = if (LocalInspectionMode.current) painterResource(R.drawable.img_agent_avatar_1798303684775) else null
 
     LaunchedEffect(messages.size, taskState.streamingPreview) {
         if (messages.isNotEmpty()) {
@@ -139,108 +134,153 @@ fun AgentChatScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 720.dp),
+                .widthIn(max = 760.dp),
         ) {
-            // Top Status + 7-Stage Workflow Pipeline
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
-                modifier = Modifier.fillMaxWidth(),
+            // Minimal Sky-Clean Top Bar (no bulky bordered card)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        AsyncImage(
-                            model = R.drawable.img_agent_avatar_1798303684775,
-                            contentDescription = stringResource(R.string.cd_agent_avatar),
-                            placeholder = previewAvatar,
-                            error = previewAvatar,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(MaterialShapes.Cookie9Sided.toShape()),
+                OvertakeSkyEmblem(size = 36.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Overtake AI",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Overtake Agent", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            val modelSub = when (runtimeState) {
-                                is RuntimeState.Ready -> runtimeState.modelName
-                                is RuntimeState.Generating -> "${runtimeState.modelName} · ${String.format("%.1f", runtimeState.tokensPerSecond)} tok/s"
-                                is RuntimeState.Loading -> runtimeState.progressText
-                                is RuntimeState.Error -> runtimeState.message
-                                RuntimeState.Unloaded -> "No local model loaded"
-                            }
-                            Text(
-                                text = modelSub,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (runtimeState is RuntimeState.Error) semantic.danger else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        val dotColor = when (runtimeState) {
+                            is RuntimeState.Ready, is RuntimeState.Generating -> semantic.success
+                            is RuntimeState.Loading -> semantic.warning
+                            is RuntimeState.Error -> semantic.danger
+                            RuntimeState.Unloaded -> MaterialTheme.colorScheme.outline
                         }
-                        if (taskState.isActive) {
-                            EmergencyStopButton(onStop = onStopTask, testTag = "agent_header_stop_button")
-                        } else if (runtimeState is RuntimeState.Unloaded) {
-                            OutlinedButton(onClick = onOpenModels, shape = RoundedCornerShape(14.dp)) {
-                                Text("Models")
-                            }
-                        }
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
                     }
-
-                    // 7-Stage Pipeline Chips
-                    val stages = listOf(
-                        AgentPhase.OBSERVE,
-                        AgentPhase.UNDERSTAND,
-                        AgentPhase.PLAN,
-                        AgentPhase.EXECUTE,
-                        AgentPhase.VERIFY,
-                        AgentPhase.REPEAT,
-                        AgentPhase.REPORT,
+                    val modelSub = when (runtimeState) {
+                        is RuntimeState.Ready -> "${runtimeState.modelName} · llama.cpp"
+                        is RuntimeState.Generating -> "${String.format("%.1f", runtimeState.tokensPerSecond)} tok/s · Local Qwen"
+                        is RuntimeState.Loading -> runtimeState.progressText
+                        is RuntimeState.Error -> runtimeState.message
+                        RuntimeState.Unloaded -> "No model loaded"
+                    }
+                    Text(
+                        text = modelSub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (runtimeState is RuntimeState.Error) semantic.danger else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        stages.forEachIndexed { idx, stage ->
-                            val isCurrent = taskState.phase == stage ||
-                                (taskState.phase == AgentPhase.AWAITING_CONFIRMATION && stage == AgentPhase.PLAN)
-                            val isPassed = taskState.phase.stepOrder > stage.stepOrder && taskState.phase != AgentPhase.IDLE
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = when {
-                                    isCurrent -> MaterialTheme.colorScheme.primary
-                                    isPassed -> semantic.successContainer
-                                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                },
-                                contentColor = when {
-                                    isCurrent -> MaterialTheme.colorScheme.onPrimary
-                                    isPassed -> semantic.success
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                }
+
+                if (taskState.isActive) {
+                    EmergencyStopButton(onStop = onStopTask, testTag = "agent_header_stop_button")
+                } else {
+                    if (runtimeState is RuntimeState.Unloaded) {
+                        OutlinedButton(onClick = onOpenModels, shape = RoundedCornerShape(50)) {
+                            Text("Models")
+                        }
+                    } else {
+                        Surface(
+                            onClick = onPopOutBubble,
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.testTag("agent_pop_bubble_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Layers,
+                                    contentDescription = "Pop out floating bubble",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
                                 Text(
-                                    text = "${idx + 1}. ${stage.label}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    text = "Bubble",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
                                 )
                             }
                         }
                     }
+                }
+            }
 
-                    AnimatedVisibility(visible = taskState.isActive) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ExpressiveWaveProgress(
-                                progress = if (taskState.phase == AgentPhase.PLAN) null else taskState.phase.stepOrder / 7f,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(
-                                text = taskState.statusDetail,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.secondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+            // Expand 7-stage progress strip cleanly ONLY while a task is active
+            AnimatedVisibility(visible = taskState.isActive) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val stages = listOf(
+                            AgentPhase.OBSERVE,
+                            AgentPhase.UNDERSTAND,
+                            AgentPhase.PLAN,
+                            AgentPhase.EXECUTE,
+                            AgentPhase.VERIFY,
+                            AgentPhase.REPEAT,
+                            AgentPhase.REPORT,
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            stages.forEachIndexed { idx, stage ->
+                                val isCurrent = taskState.phase == stage ||
+                                    (taskState.phase == AgentPhase.AWAITING_CONFIRMATION && stage == AgentPhase.PLAN)
+                                val isPassed = taskState.phase.stepOrder > stage.stepOrder
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = when {
+                                        isCurrent -> MaterialTheme.colorScheme.primary
+                                        isPassed -> semantic.successContainer
+                                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    contentColor = when {
+                                        isCurrent -> MaterialTheme.colorScheme.onPrimary
+                                        isPassed -> semantic.success
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. ${stage.label}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
                         }
+                        ExpressiveWaveProgress(
+                            progress = if (taskState.phase == AgentPhase.PLAN) null else taskState.phase.stepOrder / 7f,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = taskState.statusDetail,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = semantic.accentCyan,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -257,47 +297,49 @@ fun AgentChatScreen(
                 }
             }
 
-            // Conversation list
+            // Airy, full-width conversation stream (modern minimal AI assistant layout)
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 if (messages.isEmpty()) {
                     item {
                         EmptyAgentWelcome(
                             hasModel = runtimeState is RuntimeState.Ready || runtimeState is RuntimeState.Generating,
                             onOpenModels = onOpenModels,
-                            onQuickPrompt = { prompt -> draft = prompt },
+                            onQuickPrompt = { prompt ->
+                                onSubmitInstruction(prompt)
+                            },
                         )
                     }
                 } else {
                     items(messages, key = { it.id }) { msg ->
-                        ChatBubble(message = msg)
+                        MinimalChatMessage(message = msg)
                     }
                 }
 
                 if (taskState.streamingPreview.isNotBlank()) {
                     item(key = "stream_preview") {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)),
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top,
                         ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ExpressiveBusyIndicator(modifier = Modifier.size(22.dp))
-                                    Text("Structured Qwen output", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
+                            ExpressiveBusyIndicator(modifier = Modifier.size(24.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Thinking on-device…",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = semantic.accentCyan,
+                                )
                                 Text(
                                     text = taskState.streamingPreview,
                                     style = MonoCodeStyle,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -305,11 +347,11 @@ fun AgentChatScreen(
                 }
             }
 
-            // Expressive Floating Toolbar for quick actions
+            // Compact Expressive Floating Toolbar
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 8.dp),
+                    .padding(bottom = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 HorizontalFloatingToolbar(
@@ -349,7 +391,7 @@ fun AgentChatScreen(
             AnimatedVisibility(visible = voiceState.isListening || voiceState.error.isNotBlank()) {
                 Surface(
                     color = if (voiceState.isListening) semantic.dangerContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -385,20 +427,26 @@ fun AgentChatScreen(
                 }
             }
 
-            // Bottom Composer with Official SplitButtonLayout
+            // Sleek Floating Pill Composer Bar + Official SplitButtonLayout
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
-                    placeholder = { Text("Tell Overtake AI what to do…") },
-                    maxLines = 3,
-                    shape = RoundedCornerShape(24.dp),
+                    placeholder = { Text("Ask Overtake AI to do something…") },
+                    maxLines = 4,
+                    shape = RoundedCornerShape(28.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("agent_instruction_input"),
@@ -420,7 +468,11 @@ fun AgentChatScreen(
                                     enabled = draft.isNotBlank(),
                                     modifier = Modifier.testTag("agent_send_split_button"),
                                 ) {
-                                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.cd_send_task), modifier = Modifier.size(18.dp))
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = stringResource(R.string.cd_send_task),
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             },
                             trailingButton = {
@@ -447,7 +499,7 @@ fun AgentChatScreen(
                         ) {
                             ExecutionMode.entries.forEach { mode ->
                                 val label = when (mode) {
-                                    ExecutionMode.PLAN_PREVIEW -> "Plan Preview (default)"
+                                    ExecutionMode.PLAN_PREVIEW -> "Autonomous Safe (default)"
                                     ExecutionMode.STEP_BY_STEP -> "Confirm Every Step"
                                     ExecutionMode.ASK_ONLY -> "Ask Only (No Actions)"
                                 }
@@ -585,33 +637,42 @@ private fun SafetyConfirmationCard(
 }
 
 @Composable
-private fun ChatBubble(message: ChatMessageEntity) {
+private fun MinimalChatMessage(message: ChatMessageEntity) {
     val isUser = message.role == "user"
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(
-                topStart = 22.dp,
-                topEnd = 22.dp,
-                bottomStart = if (isUser) 22.dp else 6.dp,
-                bottomEnd = if (isUser) 6.dp else 22.dp,
-            ),
-            color = if (isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-            contentColor = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-            border = if (isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.widthIn(max = 520.dp),
+    if (isUser) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.widthIn(max = 520.dp),
+            ) {
+                Text(
+                    text = message.content,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                )
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            OvertakeSkyEmblem(size = 28.dp, modifier = Modifier.padding(top = 2.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = message.content.ifBlank { "…" },
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
-                if (!isUser && message.tokenSpeed != null && message.tokenSpeed > 0f) {
-                    Spacer(modifier = Modifier.height(4.dp))
+                if (message.tokenSpeed != null && message.tokenSpeed > 0f) {
                     Text(
-                        text = "${String.format("%.1f", message.tokenSpeed)} tok/s · Local Qwen",
+                        text = "${String.format("%.1f", message.tokenSpeed)} tok/s · Local Qwen via llama.cpp",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -630,42 +691,53 @@ private fun EmptyAgentWelcome(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 24.dp),
+            .padding(vertical = 36.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        OvertakeSkyEmblem(size = 56.dp)
         Text(
-            text = if (hasModel) "Local Qwen is ready" else "Load a local Qwen model to begin",
-            style = MaterialTheme.typography.headlineSmall,
+            text = if (hasModel) "Where should we fly?" else "Load a local Qwen model",
+            style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
         )
         Text(
-            text = "All reasoning runs on-device. Sensitive interactions always pause for your explicit approval.",
-            style = MaterialTheme.typography.bodySmall,
+            text = "Overtake AI runs Qwen locally via llama.cpp and controls Android safely through Accessibility.",
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 420.dp),
         )
         if (!hasModel) {
-            Button(onClick = onOpenModels, shape = RoundedCornerShape(20.dp)) {
-                Text("Go to Model Manager")
+            Button(onClick = onOpenModels, shape = RoundedCornerShape(50)) {
+                Text("Open Model Hub")
             }
         } else {
+            Spacer(modifier = Modifier.height(6.dp))
             val suggestions = listOf(
+                "Open YouTube and search for AI news",
                 "Describe what is visible on this screen",
-                "Open Settings and show me where Wi-Fi is",
-                "Scroll down and summarize the visible buttons",
+                "Open Settings",
             )
-            suggestions.forEach { suggestion ->
-                Surface(
-                    onClick = { onQuickPrompt(suggestion) },
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = suggestion,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    )
+            Column(
+                modifier = Modifier.widthIn(max = 460.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                suggestions.forEach { suggestion ->
+                    Surface(
+                        onClick = { onQuickPrompt(suggestion) },
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = suggestion,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                        )
+                    }
                 }
             }
         }

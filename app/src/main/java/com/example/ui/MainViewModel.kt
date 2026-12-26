@@ -170,6 +170,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startOverlayIfPermitted(): Boolean {
+        val ctx = getApplication<Application>()
+        if (!Settings.canDrawOverlays(ctx)) return false
+        val started = if (overlayRunning.value) true else FloatingOverlayService.start(ctx)
+        refreshDiagnostics()
+        return started
+    }
+
     // Model management
     fun startOrResumeDownload(spec: QwenModelSpec) {
         downloadManager.startOrResumeDownload(spec)
@@ -247,7 +255,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val res = downloadManager.importLocalGguf(uri)
             _bannerMessage.value = res.fold(
-                onSuccess = { entity -> "Imported ${entity.displayName}. Ready to load." },
+                onSuccess = { entity ->
+                    if (inferenceEngine.loadedModelId == null) {
+                        "Imported ${entity.displayName}. Loading automatically…"
+                    } else {
+                        "Imported ${entity.displayName}. Ready to load."
+                    }
+                },
                 onFailure = { err -> err.localizedMessage ?: "Could not import GGUF file." },
             )
             refreshDiagnostics()
@@ -259,6 +273,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDynamicColor(enabled: Boolean) = viewModelScope.launch { repo.setDynamicColor(enabled) }
     fun setTtsEnabled(enabled: Boolean) = viewModelScope.launch { repo.setTtsEnabled(enabled) }
     fun setAutoReadScreen(enabled: Boolean) = viewModelScope.launch { repo.setAutoReadScreen(enabled) }
+    fun setAutoBubbleOnExit(enabled: Boolean) = viewModelScope.launch { repo.setAutoBubbleOnExit(enabled) }
     fun setContextSize(size: Int) = viewModelScope.launch { repo.setContextSize(size) }
     fun setThreadCount(count: Int) = viewModelScope.launch { repo.setThreadCount(count) }
     fun setMaxAgentSteps(steps: Int) = viewModelScope.launch { repo.setMaxAgentSteps(steps) }

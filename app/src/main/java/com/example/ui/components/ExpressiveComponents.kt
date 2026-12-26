@@ -217,3 +217,67 @@ fun ExpressiveBusyIndicator(
         LoadingIndicator(modifier = modifier)
     }
 }
+
+/**
+ * Original geometric Overtake AI sky-dive emblem: layered translucent horizon ring and soaring
+ * wing chevron crafted in Jetpack Compose Canvas (distinct original brand mark).
+ */
+@Composable
+fun OvertakeSkyEmblem(
+    modifier: Modifier = Modifier,
+    size: Dp = 36.dp,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
+    val onPrimary = MaterialTheme.colorScheme.onPrimary
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    colors = listOf(Color(0xFF0EA5E9), Color(0xFF0284C7), Color(0xFF1D4ED8))
+                )
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.foundation.Canvas(modifier = Modifier.size(size * 0.72f)) {
+            val w = this.size.width
+            val h = this.size.height
+            val stroke = w * 0.11f
+            // Outer orbital arc
+            drawArc(
+                color = Color.White.copy(alpha = 0.88f),
+                startAngle = 210f,
+                sweepAngle = 240f,
+                useCenter = false,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = stroke,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                ),
+            )
+            // Ascending "overtake" wing chevron
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(w * 0.24f, h * 0.62f)
+                lineTo(w * 0.50f, h * 0.30f)
+                lineTo(w * 0.76f, h * 0.62f)
+            }
+            drawPath(
+                path = path,
+                color = Color.White,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = stroke,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    join = androidx.compose.ui.graphics.StrokeJoin.Round,
+                ),
+            )
+            // Sky-dot horizon accent
+            drawCircle(
+                color = Color(0xFFBAE6FD).takeIf { primary != secondary } ?: onPrimary,
+                radius = stroke * 0.68f,
+                center = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.68f),
+            )
+        }
+    }
+}
+

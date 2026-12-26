@@ -115,7 +115,7 @@ fun ModelManagerScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Qwen Model Hub", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "Verified GGUF weights from official Hugging Face repos · No API key needed",
+                            "Real on-device llama.cpp (GGUF) · Auto-loads after download or import",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -289,7 +289,8 @@ private fun ModelCard(
     onDelete: () -> Unit,
 ) {
     val semantic = LocalSemanticColors.current
-    val effectiveStatus = progress?.phase ?: model.status
+    val rawStatus = progress?.phase ?: model.status
+    val effectiveStatus = if (rawStatus == "COMPLETED") "INSTALLED" else rawStatus
     val totalMb = (model.sizeBytes / (1024f * 1024f)).coerceAtLeast(1f)
     val downloadedMb = (progress?.downloadedBytes ?: model.downloadedBytes) / (1024f * 1024f)
     val fraction = progress?.fraction ?: if (model.sizeBytes > 0L) model.downloadedBytes.toFloat() / model.sizeBytes.toFloat() else 0f
@@ -347,16 +348,35 @@ private fun ModelCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val installedNote = model.status == "INSTALLED" && model.lastError.isNotBlank() && !model.verified
                 Icon(
-                    imageVector = if (model.verified) Icons.Rounded.VerifiedUser else Icons.Rounded.CheckCircle,
+                    imageVector = when {
+                        model.verified -> Icons.Rounded.VerifiedUser
+                        installedNote -> Icons.Rounded.Warning
+                        else -> Icons.Rounded.CheckCircle
+                    },
                     contentDescription = null,
-                    tint = if (model.verified) semantic.success else compatColor,
+                    tint = when {
+                        model.verified -> semantic.success
+                        installedNote -> semantic.warning
+                        else -> compatColor
+                    },
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = if (model.verified) "SHA-256 verified · $compatibilityLabel" else compatibilityLabel,
+                    text = when {
+                        model.verified -> "SHA-256 verified · $compatibilityLabel"
+                        installedNote -> "${model.lastError} · Ready to run"
+                        else -> compatibilityLabel
+                    },
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (model.verified) semantic.success else compatColor,
+                    color = when {
+                        model.verified -> semantic.success
+                        installedNote -> semantic.warning
+                        else -> compatColor
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 

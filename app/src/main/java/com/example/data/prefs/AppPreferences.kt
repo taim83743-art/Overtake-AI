@@ -22,6 +22,7 @@ data class UserSettings(
     val activeModelId: String = "",
     val ttsEnabled: Boolean = true,
     val autoReadScreen: Boolean = true,
+    val autoBubbleOnExit: Boolean = true,
     val contextSize: Int = 2048,
     val threadCount: Int = 4,
     val maxAgentSteps: Int = 6,
@@ -40,6 +41,7 @@ class AppPreferences(private val context: Context) {
         val ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
         val TTS_ENABLED = booleanPreferencesKey("tts_enabled")
         val AUTO_READ_SCREEN = booleanPreferencesKey("auto_read_screen")
+        val AUTO_BUBBLE_ON_EXIT = booleanPreferencesKey("auto_bubble_on_exit")
         val CONTEXT_SIZE = intPreferencesKey("context_size")
         val THREAD_COUNT = intPreferencesKey("thread_count")
         val MAX_AGENT_STEPS = intPreferencesKey("max_agent_steps")
@@ -60,6 +62,7 @@ class AppPreferences(private val context: Context) {
             activeModelId = prefs[Keys.ACTIVE_MODEL_ID] ?: "",
             ttsEnabled = prefs[Keys.TTS_ENABLED] ?: true,
             autoReadScreen = prefs[Keys.AUTO_READ_SCREEN] ?: true,
+            autoBubbleOnExit = prefs[Keys.AUTO_BUBBLE_ON_EXIT] ?: true,
             contextSize = prefs[Keys.CONTEXT_SIZE] ?: 2048,
             threadCount = prefs[Keys.THREAD_COUNT] ?: 4,
             maxAgentSteps = prefs[Keys.MAX_AGENT_STEPS] ?: 6,
@@ -92,6 +95,10 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setAutoReadScreen(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_READ_SCREEN] = enabled }
+    }
+
+    suspend fun setAutoBubbleOnExit(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_BUBBLE_ON_EXIT] = enabled }
     }
 
     suspend fun setContextSize(size: Int) {

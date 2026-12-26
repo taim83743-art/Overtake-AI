@@ -1,10 +1,11 @@
 package com.example
 
 import android.app.Application
+import com.example.agent.TaskAutomationEngine
 import com.example.ai.model.ModelDownloadManager
 import com.example.ai.runtime.LlamaCppEngine
 import com.example.ai.runtime.LocalInferenceEngine
-import com.example.agent.TaskAutomationEngine
+import com.example.data.local.InstalledModelEntity
 import com.example.data.local.OvertakeDatabase
 import com.example.data.prefs.AppPreferences
 import com.example.data.repository.OvertakeRepository
@@ -14,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import java.io.File
 
 class AppContainer(application: Application) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -21,8 +23,19 @@ class AppContainer(application: Application) {
     val database: OvertakeDatabase = OvertakeDatabase.getInstance(application)
     val preferences: AppPreferences = AppPreferences(application)
     val repository: OvertakeRepository = OvertakeRepository(database.overtakeDao(), preferences)
-    val downloadManager: ModelDownloadManager = ModelDownloadManager(application, repository)
     val inferenceEngine: LocalInferenceEngine = LlamaCppEngine(application)
+
+    val downloadManager: ModelDownloadManager = ModelDownloadManager(
+        context = application,
+        repository = repository,
+        onModelInstalled = { model ->
+            appScope.launch {
+                if (inferenceEngine.loadedModelId == null) {
+                    autoLoadModel(model)
+                }
+            }
+        },
+    )
 
     lateinit var voiceController: VoiceController
         private set
@@ -48,6 +61,31 @@ class AppContainer(application: Application) {
         }
         appScope.launch {
             downloadManager.seedCatalogIfNeeded()
+            val s = repository.settings.firstOrNull() ?: return@launch
+            val installed = repository.installedModels.firstOrNull().orEmpty()
+            val candidate = installed.firstOrNull { it.id == s.activeModelId && File(it.localPath).exists() }
+                ?: installed.firstOrNull { File(it.localPath).exists() }
+            if (candidate != null && inferenceEngine.loadedModelId == null) {
+                autoLoadModel(candidate)
+            }
+        }
+    }
+
+    private suspend fun autoLoadModel(model: InstalledModelEntity) {
+        val file = File(model.localPath)
+        if (!file.exists() || !ModelDownloadManager.isValidGgufHeader(file)) return
+        val s = repository.settings.firstOrNull() ?: return
+        val res = inferenceEngine.loadModel(
+            modelId = model.id,
+            modelName = model.displayName,
+            filePath = model.localPath,
+            ramRequiredMb = model.ramRequiredMb,
+            contextSize = s.contextSize,
+            threads = s.threadCount,
+        )
+        if (res.isSuccess) {
+            repository.setActiveModelId(model.id)
+            repository.markModelUsed(model.id)
         }
     }
 }

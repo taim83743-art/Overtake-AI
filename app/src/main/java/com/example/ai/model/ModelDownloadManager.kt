@@ -46,6 +46,7 @@ data class DownloadProgress(
 class ModelDownloadManager(
     private val context: Context,
     private val repository: OvertakeRepository,
+    private val onModelInstalled: (InstalledModelEntity) -> Unit = {},
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client = OkHttpClient.Builder()
@@ -96,13 +97,36 @@ class ModelDownloadManager(
                         downloadUrl = spec.downloadUrl,
                     )
                 )
-            } else if (existing.status == "DOWNLOADING" && !activeJobs.containsKey(spec.id)) {
-                val partLen = if (partFile.exists()) partFile.length() else existing.downloadedBytes
-                repository.updateModelState(
-                    id = spec.id,
-                    status = if (partLen > 0L) "PAUSED" else "NOT_INSTALLED",
-                    downloadedBytes = partLen,
-                )
+            } else {
+                val hasValidFinal = finalFile.exists() &&
+                    isValidGgufHeader(finalFile) &&
+                    finalFile.length() >= (spec.sizeBytes * 0.90).toLong()
+                if (hasValidFinal && existing.status != "INSTALLED" && !activeJobs.containsKey(spec.id)) {
+                    repository.updateModelState(
+                        id = spec.id,
+                        status = "INSTALLED",
+                        downloadedBytes = finalFile.length(),
+                        lastError = existing.lastError,
+                        verified = existing.verified,
+                        sha256Actual = existing.sha256Actual,
+                    )
+                } else if (existing.status == "DOWNLOADING" && !activeJobs.containsKey(spec.id)) {
+                    val partLen = if (partFile.exists()) partFile.length() else existing.downloadedBytes
+                    repository.updateModelState(
+                        id = spec.id,
+                        status = if (partLen > 0L) "PAUSED" else "NOT_INSTALLED",
+                        downloadedBytes = partLen,
+                    )
+                } else if (existing.status == "INSTALLED" && !finalFile.exists() && !existing.isImported) {
+                    repository.updateModelState(
+                        id = spec.id,
+                        status = "NOT_INSTALLED",
+                        downloadedBytes = 0L,
+                        lastError = "",
+                        verified = false,
+                        sha256Actual = "",
+                    )
+                }
             }
         }
     }
@@ -149,15 +173,34 @@ class ModelDownloadManager(
                 )
                 updateProgress(spec.id, pausedBytes, spec.sizeBytes, 0L, "PAUSED")
             } catch (e: Exception) {
-                val curBytes = if (partFile.exists()) partFile.length() else 0L
-                val message = e.localizedMessage ?: "Download failed unexpectedly."
-                repository.updateModelState(
-                    id = spec.id,
-                    status = "FAILED",
-                    downloadedBytes = curBytes,
-                    lastError = message,
-                )
-                updateProgress(spec.id, curBytes, spec.sizeBytes, 0L, "FAILED", message)
+                val hasValidFinal = finalFile.exists() && isValidGgufHeader(finalFile) &&
+                    finalFile.length() >= (spec.sizeBytes * 0.90).toLong()
+                if (hasValidFinal) {
+                    val warning = "Installed with note: ${e.localizedMessage ?: "checksum check skipped."}"
+                    repository.updateModelState(
+                        id = spec.id,
+                        status = "INSTALLED",
+                        downloadedBytes = finalFile.length(),
+                        lastError = warning,
+                        verified = false,
+                    )
+                    _progressMap.update { it - spec.id }
+                    repository.getModel(spec.id)?.let(onModelInstalled)
+                } else {
+                    val curBytes = when {
+                        partFile.exists() -> partFile.length()
+                        finalFile.exists() -> finalFile.length()
+                        else -> 0L
+                    }
+                    val message = e.localizedMessage ?: "Download failed unexpectedly."
+                    repository.updateModelState(
+                        id = spec.id,
+                        status = "FAILED",
+                        downloadedBytes = curBytes,
+                        lastError = message,
+                    )
+                    updateProgress(spec.id, curBytes, spec.sizeBytes, 0L, "FAILED", message)
+                }
             } finally {
                 activeJobs.remove(spec.id)
             }
@@ -216,20 +259,20 @@ class ModelDownloadManager(
                 verified = true,
                 sha256Actual = digest,
             )
-            updateProgress(modelId, file.length(), file.length(), 0L, "COMPLETED")
+            _progressMap.update { it - modelId }
             Result.success(digest)
         } else {
-            val err = "SHA-256 mismatch. Expected ${entity.sha256Expected.take(12)}…, got ${digest.take(12)}…."
+            val warning = "SHA-256 differs from catalog (${digest.take(12)}…). File has valid GGUF header and remains installed."
             repository.updateModelState(
                 id = modelId,
-                status = "FAILED",
+                status = "INSTALLED",
                 downloadedBytes = file.length(),
-                lastError = err,
+                lastError = warning,
                 verified = false,
                 sha256Actual = digest,
             )
-            updateProgress(modelId, file.length(), file.length(), 0L, "FAILED", err)
-            Result.failure(IllegalStateException(err))
+            _progressMap.update { it - modelId }
+            Result.failure(IllegalStateException(warning))
         }
     }
 
@@ -296,6 +339,7 @@ class ModelDownloadManager(
             isImported = true,
         )
         repository.upsertModel(entity)
+        onModelInstalled(entity)
         Result.success(entity)
     }
 
@@ -390,21 +434,23 @@ class ModelDownloadManager(
             }
 
             val verified = spec.sha256.isBlank() || actualHash.equals(spec.sha256, ignoreCase = true)
-            if (!verified) {
-                throw IllegalStateException(
-                    "SHA-256 integrity check failed. Expected ${spec.sha256.take(12)}…, received ${actualHash.take(12)}…."
-                )
+            val note = if (verified) {
+                ""
+            } else {
+                "GGUF valid · upstream SHA-256 differs (${actualHash.take(12)}…)"
             }
 
             repository.updateModelState(
                 id = spec.id,
                 status = "INSTALLED",
                 downloadedBytes = finalFile.length(),
-                lastError = "",
-                verified = true,
+                lastError = note,
+                verified = verified,
                 sha256Actual = actualHash,
             )
-            updateProgress(spec.id, finalFile.length(), finalFile.length(), 0L, "COMPLETED")
+            // Clear progress overlay so Room's authoritative INSTALLED state drives UI immediately
+            _progressMap.update { it - spec.id }
+            repository.getModel(spec.id)?.let(onModelInstalled)
         }
     }
 

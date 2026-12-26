@@ -65,6 +65,7 @@ fun SettingsScreen(
     onSetDynamicColor: (Boolean) -> Unit,
     onSetTtsEnabled: (Boolean) -> Unit,
     onSetAutoReadScreen: (Boolean) -> Unit,
+    onSetAutoBubbleOnExit: (Boolean) -> Unit,
     onSetContextSize: (Int) -> Unit,
     onSetThreadCount: (Int) -> Unit,
     onSetMaxSteps: (Int) -> Unit,
@@ -222,12 +223,19 @@ fun SettingsScreen(
                 }
             }
 
-            // Voice & Screen Reading
+            // Floating Bubble, Voice & Screen Reading
             item {
                 SettingsSectionCard(
                     icon = Icons.Rounded.RecordVoiceOver,
-                    title = "Voice & Observation",
+                    title = "Floating Bubble & Voice",
                 ) {
+                    SwitchRow(
+                        title = "Auto-bubble when leaving app",
+                        subtitle = "Shows the movable Overtake AI bubble everywhere when you exit",
+                        checked = settings.autoBubbleOnExit,
+                        onCheckedChange = onSetAutoBubbleOnExit,
+                        testTag = "switch_auto_bubble",
+                    )
                     SwitchRow(
                         title = "Speak responses aloud (TTS)",
                         subtitle = "Uses Android TextToSpeech after reporting results",

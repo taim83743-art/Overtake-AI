@@ -163,7 +163,7 @@ fun DashboardScreen(
                                     contentColor = Color.White,
                                 )
                                 StatusPill(
-                                    label = "100% On-Device",
+                                    label = "llama.cpp Local",
                                     dotColor = semantic.accentCyan,
                                     containerColor = Color(0xAA0F172A),
                                     contentColor = Color(0xFFE0F2FE),
@@ -171,14 +171,20 @@ fun DashboardScreen(
                             }
 
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    com.example.ui.components.OvertakeSkyEmblem(size = 38.dp)
+                                    Text(
+                                        text = "Overtake AI",
+                                        style = MaterialTheme.typography.displaySmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
                                 Text(
-                                    text = "Overtake AI",
-                                    style = MaterialTheme.typography.displaySmall,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = "Local Qwen agent with Accessibility awareness, floating bubble, and explicit user safety gates.",
+                                    text = "Autonomous local Qwen agent with always-on floating bubble, live Accessibility sight, and safety gates.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = Color(0xFFE2E8F0),
                                     maxLines = 2,
@@ -255,7 +261,7 @@ fun DashboardScreen(
                             text = when {
                                 !systemStatus.overlayPermissionGranted -> "Enable Bubble"
                                 systemStatus.overlayRunning -> "Hide Bubble"
-                                else -> "Launch Bubble"
+                                else -> "Enter Bubble"
                             },
                             maxLines = 1,
                         )

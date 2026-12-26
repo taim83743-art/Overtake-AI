@@ -73,7 +73,8 @@ object SafetyGuard {
             action.actionType == AgentActionType.GLOBAL_HOME ||
             action.actionType == AgentActionType.GLOBAL_RECENTS ||
             action.actionType == AgentActionType.SCROLL_FORWARD ||
-            action.actionType == AgentActionType.SCROLL_BACKWARD
+            action.actionType == AgentActionType.SCROLL_BACKWARD ||
+            action.actionType == AgentActionType.PRESS_ENTER
         ) {
             return SafetyAssessment(RiskLevel.SAFE, "Navigation", "Read-only or non-destructive navigation.")
         }

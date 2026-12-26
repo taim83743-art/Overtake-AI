@@ -84,11 +84,13 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.MainActivity
 import com.example.OvertakeApp
 import com.example.R
+import com.example.accessibility.AccessibilityBridge
 import com.example.ai.runtime.RuntimeState
 import com.example.data.prefs.UserSettings
 import com.example.ui.components.EmergencyStopButton
 import com.example.ui.components.ExpressiveBusyIndicator
 import com.example.ui.components.ExpressiveWaveProgress
+import com.example.ui.components.OvertakeSkyEmblem
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.theme.OvertakeExpressiveTheme
@@ -263,6 +265,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
                 val voiceState by app.container.voiceController.state.collectAsState()
                 val messages by app.container.repository.messages.collectAsState(initial = emptyList())
                 val settings by app.container.repository.settings.collectAsState(initial = UserSettings())
+                val latestScreen by AccessibilityBridge.latestScreen.collectAsState()
 
                 OvertakeExpressiveTheme(darkTheme = true, dynamicColor = settings.dynamicColor) {
                     if (!expanded) {
@@ -277,12 +280,27 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
                                     runCatching { windowManager.updateViewLayout(this, lp) }
                                 }
                             },
+                            onDragEnd = {
+                                val lp = this@FloatingOverlayService.layoutParams
+                                val screenW = resources.displayMetrics.widthPixels
+                                val viewW = this.width.coerceAtLeast(140)
+                                val snapRight = lp.x + viewW / 2 > screenW / 2
+                                lp.x = if (snapRight) (screenW - viewW - 12).coerceAtLeast(0) else 12
+                                if (this.isAttachedToWindow) {
+                                    runCatching { windowManager.updateViewLayout(this, lp) }
+                                }
+                            },
                             onExpand = { setExpanded(true) },
                             onStop = { app.container.taskEngine.cancelTask() },
                         )
                     } else {
                         ExpandedOverlayPanel(
                             runtimeState = runtimeState,
+                            activeScreenLabel = if (latestScreen.isAccessible) {
+                                "${latestScreen.appLabel} (${latestScreen.elementCount})"
+                            } else {
+                                "No screen exposed"
+                            },
                             taskPhaseLabel = taskState.phase.label,
                             taskDetail = taskState.statusDetail,
                             isTaskActive = taskState.isActive,
@@ -336,7 +354,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
     private fun setExpanded(expand: Boolean) {
         expandedState.value = expand
         val flags = if (expand) {
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         } else {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         }
@@ -387,6 +405,7 @@ private fun FloatingBubble(
     isBusy: Boolean,
     isModelLoaded: Boolean,
     onDrag: (Float, Float) -> Unit,
+    onDragEnd: () -> Unit,
     onExpand: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -397,7 +416,10 @@ private fun FloatingBubble(
         modifier = Modifier
             .padding(4.dp)
             .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
+                detectDragGestures(
+                    onDragEnd = onDragEnd,
+                    onDragCancel = onDragEnd,
+                ) { change, dragAmount ->
                     change.consume()
                     onDrag(dragAmount.x, dragAmount.y)
                 }
@@ -405,13 +427,14 @@ private fun FloatingBubble(
     ) {
         Surface(
             onClick = onExpand,
-            shape = MaterialShapes.Cookie9Sided.toShape(),
-            color = if (isBusy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = if (isBusy) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-            shadowElevation = 8.dp,
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.94f),
+            shadowElevation = 12.dp,
             border = BorderStroke(
                 1.5.dp,
-                if (isModelLoaded) semantic.success else MaterialTheme.colorScheme.outlineVariant,
+                if (isBusy) MaterialTheme.colorScheme.primary
+                else if (isModelLoaded) semantic.accentCyan.copy(alpha = 0.8f)
+                else MaterialTheme.colorScheme.outlineVariant,
             ),
             modifier = Modifier.size(58.dp),
         ) {
@@ -419,11 +442,7 @@ private fun FloatingBubble(
                 if (isBusy) {
                     ExpressiveBusyIndicator(contained = false, modifier = Modifier.size(30.dp))
                 } else {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = stringResource(R.string.cd_expand_bubble),
-                        modifier = Modifier.size(26.dp),
-                    )
+                    OvertakeSkyEmblem(size = 42.dp)
                 }
             }
         }
@@ -436,6 +455,7 @@ private fun FloatingBubble(
 @Composable
 private fun ExpandedOverlayPanel(
     runtimeState: RuntimeState,
+    activeScreenLabel: String,
     taskPhaseLabel: String,
     taskDetail: String,
     isTaskActive: Boolean,
@@ -458,25 +478,35 @@ private fun ExpandedOverlayPanel(
 
     Surface(
         modifier = Modifier
-            .widthIn(min = 312.dp, max = 356.dp)
+            .widthIn(min = 312.dp, max = 360.dp)
             .padding(8.dp),
         shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.97f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 14.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        shadowElevation = 18.dp,
         tonalElevation = 8.dp,
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = "Overtake AI",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
+                OvertakeSkyEmblem(size = 30.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Overtake AI",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Screen: $activeScreenLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = semantic.accentCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 IconButton(onClick = onOpenApp) {
                     Icon(Icons.Rounded.OpenInFull, contentDescription = "Open full app", modifier = Modifier.size(18.dp))
                 }
@@ -488,6 +518,7 @@ private fun ExpandedOverlayPanel(
                 }
             }
 
+            Spacer(modifier = Modifier.height(6.dp))
             val modelLabel = when (runtimeState) {
                 is RuntimeState.Ready -> "Qwen Ready"
                 is RuntimeState.Generating -> "${String.format("%.1f", runtimeState.tokensPerSecond)} tok/s"
@@ -514,9 +545,9 @@ private fun ExpandedOverlayPanel(
                 if (isTaskActive) {
                     StatusPill(
                         label = taskPhaseLabel,
-                        dotColor = MaterialTheme.colorScheme.secondary,
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        dotColor = MaterialTheme.colorScheme.primary,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
             }

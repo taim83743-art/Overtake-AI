@@ -107,6 +107,7 @@ class OvertakeRepository(
     suspend fun setActiveModelId(modelId: String) = preferences.setActiveModelId(modelId)
     suspend fun setTtsEnabled(enabled: Boolean) = preferences.setTtsEnabled(enabled)
     suspend fun setAutoReadScreen(enabled: Boolean) = preferences.setAutoReadScreen(enabled)
+    suspend fun setAutoBubbleOnExit(enabled: Boolean) = preferences.setAutoBubbleOnExit(enabled)
     suspend fun setContextSize(size: Int) = preferences.setContextSize(size)
     suspend fun setThreadCount(count: Int) = preferences.setThreadCount(count)
     suspend fun setMaxAgentSteps(steps: Int) = preferences.setMaxAgentSteps(steps)

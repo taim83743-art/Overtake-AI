@@ -23,6 +23,7 @@ enum class RiskLevel {
 enum class AgentActionType {
     CLICK,
     SET_TEXT,
+    PRESS_ENTER,
     SCROLL_FORWARD,
     SCROLL_BACKWARD,
     OPEN_APP,
@@ -41,6 +42,7 @@ data class PlannedAction(
     val rationale: String = "",
     val riskLevel: RiskLevel = RiskLevel.SAFE,
     val riskReason: String = "",
+    val submitAfter: Boolean = false,
 )
 
 data class AgentPlan(

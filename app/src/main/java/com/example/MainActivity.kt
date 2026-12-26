@@ -162,7 +162,7 @@ private fun OvertakeRootScaffold(viewModel: MainViewModel) {
         if (uri != null) viewModel.importLocalGguf(uri)
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, settings.autoBubbleOnExit) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshDiagnostics()
@@ -173,6 +173,12 @@ private fun OvertakeRootScaffold(viewModel: MainViewModel) {
                         context,
                         Manifest.permission.POST_NOTIFICATIONS,
                     ) == PackageManager.PERMISSION_GRANTED
+                }
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                val activity = context as? ComponentActivity
+                val changingConfig = activity?.isChangingConfigurations == true
+                if (!changingConfig && settings.autoBubbleOnExit && Settings.canDrawOverlays(context)) {
+                    viewModel.startOverlayIfPermitted()
                 }
             }
         }
@@ -210,6 +216,16 @@ private fun OvertakeRootScaffold(viewModel: MainViewModel) {
             runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
         }
         Unit
+    }
+
+    val popOutToBubble: () -> Unit = {
+        if (Settings.canDrawOverlays(context)) {
+            if (viewModel.startOverlayIfPermitted()) {
+                (context as? ComponentActivity)?.moveTaskToBack(true)
+            }
+        } else {
+            openOverlaySettings()
+        }
     }
 
     val navigateTo: (String) -> Unit = { route ->
@@ -292,7 +308,13 @@ private fun OvertakeRootScaffold(viewModel: MainViewModel) {
                                 notificationsGranted = notificationsGranted,
                                 onOpenModels = { navigateTo(ROUTE_MODELS) },
                                 onOpenAgent = { navigateTo(ROUTE_AGENT) },
-                                onToggleOverlay = { viewModel.toggleOverlay() },
+                                onToggleOverlay = {
+                                    if (systemStatus.overlayRunning) {
+                                        viewModel.toggleOverlay()
+                                    } else {
+                                        popOutToBubble()
+                                    }
+                                },
                                 onOpenOverlaySettings = openOverlaySettings,
                                 onOpenAccessibilitySettings = openAccessibilitySettings,
                                 onRequestMicPermission = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
@@ -331,6 +353,7 @@ private fun OvertakeRootScaffold(viewModel: MainViewModel) {
                                 onCloseScreenSheet = viewModel::closeScreenSheet,
                                 onClearChat = viewModel::clearConversation,
                                 onOpenModels = { navigateTo(ROUTE_MODELS) },
+                                onPopOutBubble = popOutToBubble,
                             )
                         }
 
@@ -362,6 +385,7 @@ private fun OvertakeRootScaffold(viewModel: MainViewModel) {
                                 onSetDynamicColor = viewModel::setDynamicColor,
                                 onSetTtsEnabled = viewModel::setTtsEnabled,
                                 onSetAutoReadScreen = viewModel::setAutoReadScreen,
+                                onSetAutoBubbleOnExit = viewModel::setAutoBubbleOnExit,
                                 onSetContextSize = viewModel::setContextSize,
                                 onSetThreadCount = viewModel::setThreadCount,
                                 onSetMaxSteps = viewModel::setMaxAgentSteps,

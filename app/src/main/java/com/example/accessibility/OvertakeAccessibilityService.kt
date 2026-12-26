@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -87,8 +88,11 @@ class OvertakeAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (now - lastCaptureTime < 220L) return
         val pkg = event?.packageName?.toString().orEmpty()
-        // Ignore rapid content noise inside our own overlay while keeping dashboard inspectable
         if (pkg == "com.android.systemui" && event?.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            return
+        }
+        // Skip noisy self content updates while overlay bubble/panel is active
+        if (pkg == packageName && event?.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             return
         }
         captureScreenSnapshot()
@@ -106,7 +110,7 @@ class OvertakeAccessibilityService : AccessibilityService() {
 
     fun captureScreenSnapshot(): ScreenContext {
         lastCaptureTime = System.currentTimeMillis()
-        val root = runCatching { rootInActiveWindow }.getOrNull()
+        val root = selectTargetWindowRoot()
         if (root == null) {
             val inaccessible = ScreenContext(
                 isAccessible = false,
@@ -239,8 +243,17 @@ class OvertakeAccessibilityService : AccessibilityService() {
         return ActionExecutionResult(ok, if (ok) "Clicked element $nodeId." else "Element $nodeId is not clickable.")
     }
 
-    fun executeSetText(nodeId: String, newText: String, fallbackLabel: String = ""): ActionExecutionResult {
+    fun executeSetText(
+        nodeId: String,
+        newText: String,
+        fallbackLabel: String = "",
+        submitAfter: Boolean = false,
+    ): ActionExecutionResult {
         val node = findLiveNode(nodeId, fallbackLabel)
+            ?: liveNodeMap.values.firstOrNull {
+                !runCatching { it.isPassword }.getOrDefault(true) &&
+                    runCatching { it.isEditable && it.isVisibleToUser }.getOrDefault(false)
+            }
             ?: return ActionExecutionResult(false, "Text field '$nodeId' is no longer visible on screen.")
         if (runCatching { node.isPassword }.getOrDefault(true)) {
             return ActionExecutionResult(false, "Refused: cannot type into protected password fields.")
@@ -253,10 +266,63 @@ class OvertakeAccessibilityService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
         }
         val ok = runCatching { node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) }.getOrDefault(false)
+        if (!ok) {
+            return ActionExecutionResult(false, "Android declined text entry on $nodeId.")
+        }
+        if (submitAfter) {
+            val submitted = performImeEnterOnNode(node) || clickLikelySubmitButton()
+            return ActionExecutionResult(
+                success = true,
+                message = if (submitted) {
+                    "Entered \"$newText\" and submitted."
+                } else {
+                    "Entered \"$newText\" (submit control not exposed)."
+                },
+            )
+        }
+        return ActionExecutionResult(
+            success = true,
+            message = "Entered \"$newText\" into field $nodeId.",
+        )
+    }
+
+    fun executeImeEnter(nodeId: String = "", fallbackLabel: String = ""): ActionExecutionResult {
+        val candidate = findLiveNode(nodeId, fallbackLabel)
+            ?: liveNodeMap.values.firstOrNull {
+                !runCatching { it.isPassword }.getOrDefault(true) &&
+                    runCatching { it.isFocused && it.isEditable }.getOrDefault(false)
+            }
+            ?: liveNodeMap.values.firstOrNull {
+                !runCatching { it.isPassword }.getOrDefault(true) &&
+                    runCatching { it.isEditable }.getOrDefault(false)
+            }
+        val ok = (candidate != null && performImeEnterOnNode(candidate)) || clickLikelySubmitButton()
         return ActionExecutionResult(
             success = ok,
-            message = if (ok) "Entered text into field $nodeId." else "Android declined text entry on $nodeId.",
+            message = if (ok) "Submitted search/enter action." else "No active search/enter action available on this screen.",
         )
+    }
+
+    private fun performImeEnterOnNode(node: AccessibilityNodeInfo): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+    }
+
+    private fun clickLikelySubmitButton(): Boolean {
+        val submitLabels = listOf("search", "submit", "go", "done")
+        val target = liveNodeMap.values.firstOrNull { node ->
+            val clickable = runCatching { node.isClickable && node.isEnabled && !node.isPassword }.getOrDefault(false)
+            if (!clickable) return@firstOrNull false
+            val text = runCatching { node.text?.toString().orEmpty() }.getOrDefault("").lowercase()
+            val desc = runCatching { node.contentDescription?.toString().orEmpty() }.getOrDefault("").lowercase()
+            submitLabels.any { text == it || desc == it || desc.contains("search") }
+        }
+        return target != null && runCatching { target.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
     }
 
     fun executeScroll(nodeId: String, forward: Boolean): ActionExecutionResult {
@@ -296,26 +362,38 @@ class OvertakeAccessibilityService : AccessibilityService() {
 
     fun launchApp(appNameOrPackage: String): ActionExecutionResult {
         val pm = packageManager
-        val directIntent = pm.getLaunchIntentForPackage(appNameOrPackage.trim())
-        if (directIntent != null) {
-            directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val launched = runCatching { startActivity(directIntent) }.isSuccess
-            return ActionExecutionResult(
-                launched,
-                if (launched) "Launched $appNameOrPackage." else "Android refused to launch $appNameOrPackage.",
-            )
+        val raw = appNameOrPackage.trim()
+        val aliasPkg = COMMON_APP_PACKAGES[raw.lowercase()]
+        val directCandidates = listOfNotNull(raw, aliasPkg)
+        for (pkg in directCandidates) {
+            val directIntent = runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()
+            if (directIntent != null) {
+                directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                val launched = runCatching { startActivity(directIntent) }.isSuccess
+                if (launched) {
+                    return ActionExecutionResult(true, "Launched ${resolveAppLabel(pkg)}.")
+                }
+            }
         }
-        val query = appNameOrPackage.trim().lowercase()
+
+        val query = raw.lowercase()
+        val normQuery = query.filter { it.isLetterOrDigit() }
         val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = runCatching { pm.queryIntentActivities(mainIntent, 0) }.getOrDefault(emptyList())
         val matched = apps.firstOrNull {
+            it.loadLabel(pm).toString().equals(raw, ignoreCase = true)
+        } ?: apps.firstOrNull {
+            val lbl = it.loadLabel(pm).toString().lowercase().filter { ch -> ch.isLetterOrDigit() }
+            normQuery.isNotEmpty() && lbl == normQuery
+        } ?: apps.firstOrNull {
             it.loadLabel(pm).toString().lowercase().contains(query) ||
                 it.activityInfo.packageName.lowercase().contains(query)
         }
+
         return if (matched != null) {
-            val intent = pm.getLaunchIntentForPackage(matched.activityInfo.packageName)
+            val intent = runCatching { pm.getLaunchIntentForPackage(matched.activityInfo.packageName) }.getOrNull()
             if (intent != null) {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 val launched = runCatching { startActivity(intent) }.isSuccess
                 ActionExecutionResult(
                     launched,
@@ -327,6 +405,49 @@ class OvertakeAccessibilityService : AccessibilityService() {
         } else {
             ActionExecutionResult(false, "No installed launchable app matched \"$appNameOrPackage\".")
         }
+    }
+
+    /**
+     * Picks the real foreground app window while skipping Overtake AI's own floating overlay window
+     * so the agent always sees the app behind the bubble.
+     */
+    private fun selectTargetWindowRoot(): AccessibilityNodeInfo? {
+        val allWindows = runCatching { windows }.getOrDefault(emptyList())
+        if (allWindows.isNotEmpty()) {
+            val candidate = allWindows
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .sortedByDescending { it.layer }
+                .mapNotNull { win -> runCatching { win.root }.getOrNull() }
+                .firstOrNull { root ->
+                    val pkg = root.packageName?.toString().orEmpty()
+                    pkg.isNotBlank() && pkg != packageName && pkg != "com.android.systemui"
+                }
+            if (candidate != null) return candidate
+        }
+        return runCatching { rootInActiveWindow }.getOrNull()
+    }
+
+    companion object {
+        private val COMMON_APP_PACKAGES = mapOf(
+            "youtube" to "com.google.android.youtube",
+            "chrome" to "com.android.chrome",
+            "browser" to "com.android.chrome",
+            "settings" to "com.android.settings",
+            "camera" to "com.android.camera",
+            "maps" to "com.google.android.apps.maps",
+            "google maps" to "com.google.android.apps.maps",
+            "gmail" to "com.google.android.gm",
+            "messages" to "com.google.android.apps.messaging",
+            "calendar" to "com.google.android.calendar",
+            "clock" to "com.google.android.deskclock",
+            "photos" to "com.google.android.apps.photos",
+            "play store" to "com.android.vending",
+            "calculator" to "com.google.android.calculator",
+            "spotify" to "com.spotify.music",
+            "whatsapp" to "com.whatsapp",
+            "telegram" to "org.telegram.messenger",
+            "instagram" to "com.instagram.android",
+        )
     }
 
     private fun findLiveNode(nodeId: String, fallbackLabel: String): AccessibilityNodeInfo? {
