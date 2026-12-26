@@ -23,6 +23,8 @@ jobs:
     name: Build & Publish Overtake AI APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -88,7 +90,7 @@ jobs:
           REPAIR_API_KEY: ${{ secrets.REPAIR_API_KEY }}
           REPAIR_API_URL: ${{ secrets.REPAIR_API_URL }}
         run: |
-          set -u
+          set -uo pipefail
           mkdir -p build-diagnostics
           echo "# Overtake AI Build & Repair Log" > build-diagnostics/repair-history.md
           echo "- Commit: \`${GITHUB_SHA}\`" >> build-diagnostics/repair-history.md
@@ -102,6 +104,7 @@ jobs:
           while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
             echo "=== Gradle build attempt ${ATTEMPT}/${MAX_ATTEMPTS} (flags: ${EXTRA_FLAGS:-none}) ==="
             LOG_FILE="build-diagnostics/attempt-${ATTEMPT}.log"
+            rm -f app/build/outputs/apk/debug/app-debug.apk
 
             if [ -f ./gradlew ]; then
               GRADLE_CMD="./gradlew"
@@ -161,10 +164,9 @@ jobs:
           path: build-diagnostics/
           if-no-files-found: warn
 
-      - name: Publish automatically to GitHub Releases
-        if: github.event_name != 'pull_request' && steps.build_loop.outputs.succeeded == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Prepare GitHub Release metadata
+        id: release_meta
+        if: success() && github.event_name != 'pull_request' && steps.build_loop.outputs.succeeded == 'true'
         run: |
           set -euo pipefail
           APK="build-diagnostics/Overtake-AI.apk"
@@ -175,12 +177,18 @@ jobs:
 
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
-            TITLE="Overtake AI ${TAG} (Debug APK)"
-            PRERELEASE_FLAG="--prerelease"
+            TITLE="Overtake AI ${TAG}"
           else
             TAG="latest-debug"
-            TITLE="Overtake AI — Latest Debug Build (#${GITHUB_RUN_NUMBER})"
-            PRERELEASE_FLAG="--prerelease"
+            TITLE="Overtake AI — Latest Build (#${GITHUB_RUN_NUMBER})"
+          fi
+
+          # Move non-versioned rolling tag to the current commit so GitHub Release points to the newest code
+          if [ "$TAG" = "latest-debug" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -fa "$TAG" -m "$TITLE" "$GITHUB_SHA"
+            git push origin "refs/tags/${TAG}" --force || echo "Warning: could not force-update tag ${TAG}; release action will target commit SHA."
           fi
 
           SHORT_SHA="${GITHUB_SHA:0:7}"
@@ -193,21 +201,40 @@ jobs:
             "- **Engine:** Local on-device Qwen2.5 GGUF (\`llama.cpp\`)" \
             "- **UI:** Official Material 3 Expressive (\`material3:1.5.0\`)" \
             "" \
-            "Install the attached \`Overtake-AI.apk\` on an Android device (allow unknown apps if prompted)." \
+            "Download and install the attached \`Overtake-AI.apk\` on your Android device (allow unknown apps if prompted)." \
             > build-diagnostics/release-notes.md
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            if [ "$TAG" = "latest-debug" ]; then
-              echo "Updating rolling latest-debug release..."
-              gh release upload "$TAG" "$APK" --clobber
-              gh release edit "$TAG" --title "$TITLE" --notes-file build-diagnostics/release-notes.md
-            else
-              echo "Release ${TAG} already exists; skipping duplicate creation."
-            fi
-          else
-            echo "Creating new GitHub Release ${TAG}..."
-            gh release create "$TAG" "$APK" \
-              --title "$TITLE" \
-              --notes-file build-diagnostics/release-notes.md \
-              $PRERELEASE_FLAG
+          {
+            echo "tag=${TAG}"
+            echo "title=${TITLE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish automatically to GitHub Releases
+        id: publish_release
+        if: success() && github.event_name != 'pull_request' && steps.build_loop.outputs.succeeded == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.release_meta.outputs.title }}
+          body_path: build-diagnostics/release-notes.md
+          files: build-diagnostics/Overtake-AI.apk
+          draft: false
+          prerelease: false
+          make_latest: 'true'
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Explain release permission fix if publishing failed
+        if: failure() && steps.release_meta.outcome == 'success' && steps.publish_release.outcome == 'failure'
+        run: |
+          echo "::error::APK built successfully, but GitHub blocked publishing the Release. Check Repo Settings -> Actions -> General -> Workflow permissions and enable 'Read and write permissions', then re-run this workflow."
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' \
+              "### Release Publish Blocked" \
+              "The APK compiled successfully, but GitHub rejected creating/updating the Release." \
+              "Enable **Settings → Actions → General → Workflow permissions → Read and write permissions** in your repository, then re-run this workflow." \
+              >> "$GITHUB_STEP_SUMMARY"
           fi
+
